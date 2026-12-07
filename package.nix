@@ -6,7 +6,7 @@ buildGoModule {
 
   src = ./.;
 
-  vendorHash = "sha256-8pPHJz311PlTU9OkSVv6xUmdB1eYbcHmaOVvO1fNRyE=";
+  vendorHash = "sha256-cDEJnnUvVBNhNP7YoaWchF9n2rEU9Kbl6ctIzd/WvWs=";
 
   subPackages = [ "cmd/cloud-savegame" ];
 
