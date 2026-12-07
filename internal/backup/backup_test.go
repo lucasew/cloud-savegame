@@ -1,16 +1,47 @@
 package backup_test
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"errors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/lucasew/cloud-savegame/internal/backup"
 	"github.com/lucasew/cloud-savegame/internal/config"
-	"io/fs"
 )
+
+// requireNewsContaining fails unless some NewsList entry contains every one of
+// the given substrings. It mirrors the multi-condition checks the tests need
+// while keeping the failure output readable.
+func requireNewsContaining(t *testing.T, news []string, substrings ...string) {
+	t.Helper()
+	for _, msg := range news {
+		matches := true
+		for _, sub := range substrings {
+			if !strings.Contains(msg, sub) {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			return
+		}
+	}
+	t.Fatalf("no news entry contains %q; got %v", substrings, news)
+}
+
+// assertNoNewsContaining asserts that no NewsList entry contains substr.
+func assertNoNewsContaining(t *testing.T, news []string, substr string) {
+	t.Helper()
+	for _, msg := range news {
+		assert.NotContains(t, msg, substr)
+	}
+}
 
 func TestIsPathIgnored(t *testing.T) {
 	ignoreMe := filepath.Join(t.TempDir(), "ignore", "me")
@@ -21,28 +52,19 @@ func TestIsPathIgnored(t *testing.T) {
 	}
 
 	subfile := filepath.Join(ignoreMe, "subfile")
-	if !eng.IsPathIgnored(subfile) {
-		t.Errorf("Expected %s to be ignored", subfile)
-	}
-	if !eng.IsPathIgnored(ignoreMe) {
-		t.Errorf("Expected exact ignored path %s to be ignored", ignoreMe)
-	}
+	assert.True(t, eng.IsPathIgnored(subfile), "expected %s to be ignored", subfile)
+	assert.True(t, eng.IsPathIgnored(ignoreMe), "expected exact ignored path %s to be ignored", ignoreMe)
 	keepMe := filepath.Join(t.TempDir(), "keep", "me")
-	if eng.IsPathIgnored(keepMe) {
-		t.Errorf("Expected %s to be kept", keepMe)
-	}
+	assert.False(t, eng.IsPathIgnored(keepMe), "expected %s to be kept", keepMe)
 
 	// Sibling prefix must not match: ignore "/foo" must not ignore "/foobar"
 	root := t.TempDir()
 	prefix := filepath.Join(root, "foo")
 	sibling := filepath.Join(root, "foobar", "nested")
-	if err := os.MkdirAll(sibling, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(sibling, 0o755))
 	engSibling := &backup.Engine{IgnoredPaths: []string{prefix}}
-	if engSibling.IsPathIgnored(sibling) {
-		t.Errorf("Expected sibling path %s not to match ignore prefix %s", sibling, prefix)
-	}
+	assert.False(t, engSibling.IsPathIgnored(sibling),
+		"expected sibling path %s not to match ignore prefix %s", sibling, prefix)
 }
 
 func TestIngestPathSecurity(t *testing.T) {
@@ -54,14 +76,8 @@ func TestIngestPathSecurity(t *testing.T) {
 
 	eng.IngestPath(t.Context(), "app", "rule", unsafePath, false, basePath)
 
-	if len(eng.NewsList) == 0 {
-		t.Error("Expected security warning for unsafe path traversal")
-	} else {
-		msg := eng.NewsList[0]
-		if !strings.Contains(msg, "resolves outside of its base") {
-			t.Errorf("Unexpected warning message: %s", msg)
-		}
-	}
+	require.NotEmpty(t, eng.NewsList, "expected security warning for unsafe path traversal")
+	assert.Contains(t, eng.NewsList[0], "resolves outside of its base")
 }
 
 // withDeletedCWD runs fn after chdir into a directory that is then removed so
@@ -69,13 +85,9 @@ func TestIngestPathSecurity(t *testing.T) {
 func withDeletedCWD(t *testing.T, fn func()) {
 	t.Helper()
 	gone := filepath.Join(t.TempDir(), "gone")
-	if err := os.Mkdir(gone, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(gone, 0o755))
 	t.Chdir(gone)
-	if err := os.Remove(gone); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(gone))
 	fn()
 }
 
@@ -83,13 +95,9 @@ func withDeletedCWD(t *testing.T, fn func()) {
 func unreadableDir(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "blocked")
-	if err := os.Mkdir(dir, 0o000); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(dir, 0o000))
 	t.Cleanup(func() {
-		if err := os.Chmod(dir, 0o755); err != nil {
-			t.Errorf("restore perms %s: %v", dir, err)
-		}
+		assert.NoError(t, os.Chmod(dir, 0o755), "restore perms %s", dir)
 	})
 	return dir
 }
@@ -110,9 +118,7 @@ func skipUnlessInaccessible(t *testing.T, err error) {
 func fileBlocker(t *testing.T, dir string) string {
 	t.Helper()
 	p := filepath.Join(dir, "blocker")
-	if err := os.WriteFile(p, []byte("not a dir"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(p, []byte("not a dir"), 0o644))
 	return p
 }
 
@@ -125,12 +131,8 @@ func TestIngestPathFailsClosedWhenAbsFails(t *testing.T) {
 		eng.IngestPath(t.Context(), "app", "rule", "relative/path", false, "relative/base")
 	})
 
-	if len(eng.NewsList) == 0 {
-		t.Fatal("expected security warning when path Abs fails")
-	}
-	if !strings.Contains(eng.NewsList[0], "cannot resolve") {
-		t.Fatalf("unexpected warning: %s", eng.NewsList[0])
-	}
+	require.NotEmpty(t, eng.NewsList, "expected security warning when path Abs fails")
+	assert.Contains(t, eng.NewsList[0], "cannot resolve")
 }
 
 // TestCopyItemSurfacesLstatErrors checks that a source path whose Lstat fails
@@ -147,15 +149,9 @@ func TestCopyItemSurfacesLstatErrors(t *testing.T) {
 	eng := backup.NewEngine(config.New(), nil, nil, outDir)
 	eng.CopyItem(secret, dest, outDir, 0)
 
-	if len(eng.NewsList) == 0 {
-		t.Fatal("expected WarningNews when CopyItem cannot Lstat source")
-	}
-	if !strings.Contains(eng.NewsList[0], "Failed to access path") {
-		t.Fatalf("unexpected warning: %s", eng.NewsList[0])
-	}
-	if !strings.Contains(eng.NewsList[0], secret) {
-		t.Fatalf("warning should mention path %s: %s", secret, eng.NewsList[0])
-	}
+	require.NotEmpty(t, eng.NewsList, "expected WarningNews when CopyItem cannot Lstat source")
+	assert.Contains(t, eng.NewsList[0], "Failed to access path")
+	assert.Contains(t, eng.NewsList[0], secret)
 }
 
 // TestCopyItemMissingPathIsSilent checks that a missing source does not warn.
@@ -166,11 +162,7 @@ func TestCopyItemMissingPathIsSilent(t *testing.T) {
 	eng := backup.NewEngine(config.New(), nil, nil, outDir)
 	eng.CopyItem(missing, dest, outDir, 0)
 
-	for _, msg := range eng.NewsList {
-		if strings.Contains(msg, "Failed to access path") {
-			t.Fatalf("missing path must not warn as inaccessible: %s", msg)
-		}
-	}
+	assertNoNewsContaining(t, eng.NewsList, "Failed to access path")
 }
 
 // TestCopyItemSurfacesReadDirErrors checks that a directory whose contents
@@ -185,15 +177,9 @@ func TestCopyItemSurfacesReadDirErrors(t *testing.T) {
 	eng := backup.NewEngine(config.New(), nil, nil, outDir)
 	eng.CopyItem(blocked, dest, outDir, 0)
 
-	if len(eng.NewsList) == 0 {
-		t.Fatal("expected WarningNews when CopyItem cannot ReadDir source")
-	}
-	if !strings.Contains(eng.NewsList[0], "Failed to list directory") {
-		t.Fatalf("unexpected warning: %s", eng.NewsList[0])
-	}
-	if !strings.Contains(eng.NewsList[0], blocked) {
-		t.Fatalf("warning should mention path %s: %s", blocked, eng.NewsList[0])
-	}
+	require.NotEmpty(t, eng.NewsList, "expected WarningNews when CopyItem cannot ReadDir source")
+	assert.Contains(t, eng.NewsList[0], "Failed to list directory")
+	assert.Contains(t, eng.NewsList[0], blocked)
 }
 
 // TestIngestPathSurfacesInaccessibleStat checks that a concrete rule path
@@ -211,19 +197,11 @@ func TestIngestPathSurfacesInaccessibleStat(t *testing.T) {
 	// basePath empty would reject absolute pathStr; pass base so security allows it.
 	eng.IngestPath(t.Context(), "test-app", "saves", secret, true, blocked)
 
-	if len(eng.NewsList) == 0 {
-		t.Fatal("expected WarningNews when IngestPath cannot Stat rule path")
-	}
+	require.NotEmpty(t, eng.NewsList, "expected WarningNews when IngestPath cannot Stat rule path")
 	msg := eng.NewsList[0]
-	if !strings.Contains(msg, "inaccessible") {
-		t.Fatalf("unexpected warning: %s", msg)
-	}
-	if !strings.Contains(msg, secret) {
-		t.Fatalf("warning should mention path %s: %s", secret, msg)
-	}
-	if !strings.Contains(msg, "test-app") {
-		t.Fatalf("warning should mention app: %s", msg)
-	}
+	assert.Contains(t, msg, "inaccessible")
+	assert.Contains(t, msg, secret)
+	assert.Contains(t, msg, "test-app")
 }
 
 // TestIngestPathMissingPathIsSilent checks that a missing concrete path
@@ -235,11 +213,7 @@ func TestIngestPathMissingPathIsSilent(t *testing.T) {
 	eng := backup.NewEngine(config.New(), nil, nil, outDir)
 	eng.IngestPath(t.Context(), "test-app", "saves", missing, true, base)
 
-	for _, msg := range eng.NewsList {
-		if strings.Contains(msg, "inaccessible") {
-			t.Fatalf("missing path must not warn as inaccessible: %s", msg)
-		}
-	}
+	assertNoNewsContaining(t, eng.NewsList, "inaccessible")
 }
 
 // TestSearchForHomesSurfacesReadDirErrors checks that a directory whose
@@ -254,18 +228,10 @@ func TestSearchForHomesSurfacesReadDirErrors(t *testing.T) {
 	eng := backup.NewEngine(config.New(), nil, nil, outDir)
 	homes := eng.SearchForHomes(blocked, 3)
 
-	if len(homes) != 0 {
-		t.Fatalf("expected no homes from unreadable dir, got %v", homes)
-	}
-	if len(eng.NewsList) == 0 {
-		t.Fatal("expected WarningNews when SearchForHomes cannot ReadDir")
-	}
-	if !strings.Contains(eng.NewsList[0], "searching for homes") {
-		t.Fatalf("unexpected warning: %s", eng.NewsList[0])
-	}
-	if !strings.Contains(eng.NewsList[0], blocked) {
-		t.Fatalf("warning should mention path %s: %s", blocked, eng.NewsList[0])
-	}
+	assert.Empty(t, homes, "expected no homes from unreadable dir")
+	require.NotEmpty(t, eng.NewsList, "expected WarningNews when SearchForHomes cannot ReadDir")
+	assert.Contains(t, eng.NewsList[0], "searching for homes")
+	assert.Contains(t, eng.NewsList[0], blocked)
 }
 
 // TestSearchForHomesSurfacesLstatErrors checks that a search start path whose
@@ -281,18 +247,10 @@ func TestSearchForHomesSurfacesLstatErrors(t *testing.T) {
 	eng := backup.NewEngine(config.New(), nil, nil, outDir)
 	homes := eng.SearchForHomes(secret, 3)
 
-	if len(homes) != 0 {
-		t.Fatalf("expected no homes from inaccessible path, got %v", homes)
-	}
-	if len(eng.NewsList) == 0 {
-		t.Fatal("expected WarningNews when SearchForHomes cannot Lstat start path")
-	}
-	if !strings.Contains(eng.NewsList[0], "Failed to access path") {
-		t.Fatalf("unexpected warning: %s", eng.NewsList[0])
-	}
-	if !strings.Contains(eng.NewsList[0], secret) {
-		t.Fatalf("warning should mention path %s: %s", secret, eng.NewsList[0])
-	}
+	assert.Empty(t, homes, "expected no homes from inaccessible path")
+	require.NotEmpty(t, eng.NewsList, "expected WarningNews when SearchForHomes cannot Lstat start path")
+	assert.Contains(t, eng.NewsList[0], "Failed to access path")
+	assert.Contains(t, eng.NewsList[0], secret)
 }
 
 // TestSearchForHomesMissingPathIsSilent checks that a missing start path does
@@ -303,14 +261,8 @@ func TestSearchForHomesMissingPathIsSilent(t *testing.T) {
 	eng := backup.NewEngine(config.New(), nil, nil, outDir)
 	homes := eng.SearchForHomes(missing, 3)
 
-	if len(homes) != 0 {
-		t.Fatalf("expected no homes from missing path, got %v", homes)
-	}
-	for _, msg := range eng.NewsList {
-		if strings.Contains(msg, "Failed to access path") {
-			t.Fatalf("missing path must not warn as inaccessible: %s", msg)
-		}
-	}
+	assert.Empty(t, homes, "expected no homes from missing path")
+	assertNoNewsContaining(t, eng.NewsList, "Failed to access path")
 }
 
 // TestSearchForHomesSurfacesMarkerStatErrors checks that when .config/AppData
@@ -328,19 +280,8 @@ func TestSearchForHomesSurfacesMarkerStatErrors(t *testing.T) {
 	eng := backup.NewEngine(config.New(), nil, nil, outDir)
 	homes := eng.SearchForHomes(blocked, 1)
 
-	if len(homes) != 0 {
-		t.Fatalf("expected no homes from unreadable dir, got %v", homes)
-	}
-	foundMarkerWarn := false
-	for _, msg := range eng.NewsList {
-		if strings.Contains(msg, "home marker") && strings.Contains(msg, blocked) {
-			foundMarkerWarn = true
-			break
-		}
-	}
-	if !foundMarkerWarn {
-		t.Fatalf("expected WarningNews about home marker under %s; got %v", blocked, eng.NewsList)
-	}
+	assert.Empty(t, homes, "expected no homes from unreadable dir")
+	requireNewsContaining(t, eng.NewsList, "home marker", blocked)
 }
 
 // TestSearchForHomesMissingMarkersAreSilent checks that a readable dir without
@@ -349,19 +290,12 @@ func TestSearchForHomesMissingMarkersAreSilent(t *testing.T) {
 	root := t.TempDir()
 	// Intermediate directory with neither marker.
 	mid := filepath.Join(root, "not-a-home")
-	if err := os.Mkdir(mid, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(mid, 0o755))
 	eng := backup.NewEngine(config.New(), nil, nil, t.TempDir())
 	homes := eng.SearchForHomes(mid, 1)
-	if len(homes) != 0 {
-		t.Fatalf("expected no homes without markers, got %v", homes)
-	}
-	for _, msg := range eng.NewsList {
-		if strings.Contains(msg, "home marker") {
-			t.Fatalf("missing markers must not warn: %s", msg)
-		}
-	}
+
+	assert.Empty(t, homes, "expected no homes without markers")
+	assertNoNewsContaining(t, eng.NewsList, "home marker")
 }
 
 // TestBackupItemSurfacesMkdirErrors checks that failure to create __backup__
@@ -370,31 +304,19 @@ func TestSearchForHomesMissingMarkersAreSilent(t *testing.T) {
 func TestBackupItemSurfacesMkdirErrors(t *testing.T) {
 	// outputDir is a regular file: MkdirAll(__backup__) under it must fail.
 	outFile := filepath.Join(t.TempDir(), "not-a-dir")
-	if err := os.WriteFile(outFile, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(outFile, []byte("x"), 0o644))
 	item := filepath.Join(t.TempDir(), "original.dat")
-	if err := os.WriteFile(item, []byte("payload"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(item, []byte("payload"), 0o644))
 
 	eng := backup.NewEngine(config.New(), nil, nil, outFile)
 	eng.BackupItem(item, outFile)
 
-	if len(eng.NewsList) == 0 {
-		t.Fatal("expected WarningNews when BackupItem cannot create __backup__")
-	}
+	require.NotEmpty(t, eng.NewsList, "expected WarningNews when BackupItem cannot create __backup__")
 	msg := eng.NewsList[0]
-	if !strings.Contains(msg, "Failed to create backup directory") {
-		t.Fatalf("unexpected warning: %s", msg)
-	}
-	if !strings.Contains(msg, item) {
-		t.Fatalf("warning should mention item %s: %s", item, msg)
-	}
+	assert.Contains(t, msg, "Failed to create backup directory")
+	assert.Contains(t, msg, item)
 	// Original must still exist (move never happened).
-	if _, err := os.Stat(item); err != nil {
-		t.Fatalf("original should remain when backup dir creation fails: %v", err)
-	}
+	assert.FileExists(t, item, "original should remain when backup dir creation fails")
 }
 
 // TestBackupItemSurfacesRenameErrors checks that a failed move into __backup__
@@ -403,17 +325,11 @@ func TestBackupItemSurfacesRenameErrors(t *testing.T) {
 	outDir := t.TempDir()
 	// Source under an unreadable parent: Rename fails after __backup__ exists.
 	blocked := filepath.Join(t.TempDir(), "blocked")
-	if err := os.Mkdir(blocked, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(blocked, 0o755))
 	item := filepath.Join(blocked, "original.dat")
-	if err := os.WriteFile(item, []byte("payload"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(item, []byte("payload"), 0o644))
 	// Drop execute on parent so rename of the child fails on typical Unix.
-	if err := os.Chmod(blocked, 0o000); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(blocked, 0o000))
 	t.Cleanup(func() { _ = os.Chmod(blocked, 0o755) })
 
 	// Preflight: Rename must actually fail on this platform.
@@ -426,45 +342,28 @@ func TestBackupItemSurfacesRenameErrors(t *testing.T) {
 	eng := backup.NewEngine(config.New(), nil, nil, outDir)
 	eng.BackupItem(item, outDir)
 
-	if len(eng.NewsList) == 0 {
-		t.Fatal("expected WarningNews when BackupItem cannot rename item")
-	}
+	require.NotEmpty(t, eng.NewsList, "expected WarningNews when BackupItem cannot rename item")
 	msg := eng.NewsList[0]
-	if !strings.Contains(msg, "Failed to move") {
-		t.Fatalf("unexpected warning: %s", msg)
-	}
-	if !strings.Contains(msg, item) {
-		t.Fatalf("warning should mention item %s: %s", item, msg)
-	}
+	assert.Contains(t, msg, "Failed to move")
+	assert.Contains(t, msg, item)
 }
 
 // TestBackupItemSuccessReportsMove checks the intentional news line on success.
 func TestBackupItemSuccessReportsMove(t *testing.T) {
 	outDir := t.TempDir()
 	item := filepath.Join(t.TempDir(), "original.dat")
-	if err := os.WriteFile(item, []byte("payload"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(item, []byte("payload"), 0o644))
 
 	eng := backup.NewEngine(config.New(), nil, nil, outDir)
 	eng.BackupItem(item, outDir)
 
-	if len(eng.NewsList) != 1 {
-		t.Fatalf("expected one news entry on success, got %v", eng.NewsList)
-	}
-	if !strings.Contains(eng.NewsList[0], "Moved potentially conflicting item") {
-		t.Fatalf("unexpected warning: %s", eng.NewsList[0])
-	}
-	if _, err := os.Stat(item); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("original should have been moved, still at %s: %v", item, err)
-	}
+	require.Len(t, eng.NewsList, 1, "expected one news entry on success")
+	assert.Contains(t, eng.NewsList[0], "Moved potentially conflicting item")
+	assert.NoFileExists(t, item, "original should have been moved")
+
 	entries, err := os.ReadDir(filepath.Join(outDir, "__backup__"))
-	if err != nil {
-		t.Fatalf("backup dir: %v", err)
-	}
-	if len(entries) != 1 {
-		t.Fatalf("expected one backup file, got %v", entries)
-	}
+	require.NoError(t, err, "backup dir")
+	assert.Len(t, entries, 1, "expected one backup file")
 }
 
 // TestCopyItemSurfacesCopyErrors checks that a failed file copy produces
@@ -472,16 +371,12 @@ func TestBackupItemSuccessReportsMove(t *testing.T) {
 func TestCopyItemSurfacesCopyErrors(t *testing.T) {
 	srcDir := t.TempDir()
 	src := filepath.Join(srcDir, "save.dat")
-	if err := os.WriteFile(src, []byte("payload"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(src, []byte("payload"), 0o644))
 
 	outDir := t.TempDir()
 	// Read-only destination directory: Create of the target file fails.
 	roDir := filepath.Join(outDir, "ro")
-	if err := os.Mkdir(roDir, 0o555); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(roDir, 0o555))
 	t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
 
 	dest := filepath.Join(roDir, "save.dat")
@@ -495,31 +390,19 @@ func TestCopyItemSurfacesCopyErrors(t *testing.T) {
 	eng := backup.NewEngine(config.New(), nil, nil, outDir)
 	eng.CopyItem(src, dest, outDir, 0)
 
-	if len(eng.NewsList) == 0 {
-		t.Fatal("expected WarningNews when copyFile fails")
-	}
+	require.NotEmpty(t, eng.NewsList, "expected WarningNews when copyFile fails")
 	msg := eng.NewsList[0]
-	if !strings.Contains(msg, "Failed to copy") {
-		t.Fatalf("unexpected warning: %s", msg)
-	}
-	if !strings.Contains(msg, src) {
-		t.Fatalf("warning should mention source %s: %s", src, msg)
-	}
-	if !strings.Contains(msg, dest) {
-		t.Fatalf("warning should mention dest %s: %s", dest, msg)
-	}
+	assert.Contains(t, msg, "Failed to copy")
+	assert.Contains(t, msg, src)
+	assert.Contains(t, msg, dest)
 }
 
 // TestCopyItemSurfacesDirMkdirErrors checks that failure to create the
 // destination directory produces WarningNews instead of only a slog line.
 func TestCopyItemSurfacesDirMkdirErrors(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "saves")
-	if err := os.Mkdir(src, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(src, "slot1.dat"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(src, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "slot1.dat"), []byte("x"), 0o644))
 
 	outDir := t.TempDir()
 	// Destination parent is a regular file: MkdirAll(destination) must fail.
@@ -528,28 +411,18 @@ func TestCopyItemSurfacesDirMkdirErrors(t *testing.T) {
 	eng := backup.NewEngine(config.New(), nil, nil, outDir)
 	eng.CopyItem(src, dest, outDir, 0)
 
-	if len(eng.NewsList) == 0 {
-		t.Fatal("expected WarningNews when CopyItem cannot mkdir destination dir")
-	}
+	require.NotEmpty(t, eng.NewsList, "expected WarningNews when CopyItem cannot mkdir destination dir")
 	msg := eng.NewsList[0]
-	if !strings.Contains(msg, "Failed to create destination directory") {
-		t.Fatalf("unexpected warning: %s", msg)
-	}
-	if !strings.Contains(msg, dest) {
-		t.Fatalf("warning should mention dest %s: %s", dest, msg)
-	}
-	if !strings.Contains(msg, src) {
-		t.Fatalf("warning should mention source %s: %s", src, msg)
-	}
+	assert.Contains(t, msg, "Failed to create destination directory")
+	assert.Contains(t, msg, dest)
+	assert.Contains(t, msg, src)
 }
 
 // TestCopyItemSurfacesFileParentMkdirErrors checks that failure to create
 // a file destination's parent produces WarningNews instead of only a slog line.
 func TestCopyItemSurfacesFileParentMkdirErrors(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "save.dat")
-	if err := os.WriteFile(src, []byte("payload"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(src, []byte("payload"), 0o644))
 
 	outDir := t.TempDir()
 	// Parent path is a regular file: MkdirAll(Dir(dest)) must fail.
@@ -558,20 +431,11 @@ func TestCopyItemSurfacesFileParentMkdirErrors(t *testing.T) {
 	eng := backup.NewEngine(config.New(), nil, nil, outDir)
 	eng.CopyItem(src, dest, outDir, 0)
 
-	if len(eng.NewsList) == 0 {
-		t.Fatal("expected WarningNews when CopyItem cannot mkdir destination parent")
-	}
+	require.NotEmpty(t, eng.NewsList, "expected WarningNews when CopyItem cannot mkdir destination parent")
 	msg := eng.NewsList[0]
-	if !strings.Contains(msg, "Failed to create destination parent") {
-		t.Fatalf("unexpected warning: %s", msg)
-	}
-	if !strings.Contains(msg, src) {
-		t.Fatalf("warning should mention source %s: %s", src, msg)
-	}
-	parent := filepath.Dir(dest)
-	if !strings.Contains(msg, parent) {
-		t.Fatalf("warning should mention parent %s: %s", parent, msg)
-	}
+	assert.Contains(t, msg, "Failed to create destination parent")
+	assert.Contains(t, msg, src)
+	assert.Contains(t, msg, filepath.Dir(dest))
 }
 
 // TestIngestPathBacklinkSurfacesMkdirErrors checks that failure to create the
@@ -588,16 +452,7 @@ func TestIngestPathBacklinkSurfacesMkdirErrors(t *testing.T) {
 	// topLevel=true exercises backlink even when the origin path is missing.
 	eng.IngestPath(t.Context(), "app", "rule", pathStr, true, base)
 
-	foundMkdir := false
-	for _, msg := range eng.NewsList {
-		if strings.Contains(msg, "Failed to create parent directory") && strings.Contains(msg, pathStr) {
-			foundMkdir = true
-			break
-		}
-	}
-	if !foundMkdir {
-		t.Fatalf("expected WarningNews about backlink parent mkdir; got %v", eng.NewsList)
-	}
+	requireNewsContaining(t, eng.NewsList, "Failed to create parent directory", pathStr)
 }
 
 // TestIngestPathBacklinkSurfacesSymlinkErrors checks that a failed os.Symlink
@@ -608,13 +463,9 @@ func TestIngestPathBacklinkSurfacesSymlinkErrors(t *testing.T) {
 	// Parent is read-only so Symlink into it fails after MkdirAll is a no-op
 	// (parent already exists).
 	parent := filepath.Join(base, "origin-parent")
-	if err := os.Mkdir(parent, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(parent, 0o755))
 	pathStr := filepath.Join(parent, "save.dat")
-	if err := os.Chmod(parent, 0o555); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(parent, 0o555))
 	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
 
 	// Preflight: Symlink must actually fail on this platform (not root).
@@ -628,16 +479,5 @@ func TestIngestPathBacklinkSurfacesSymlinkErrors(t *testing.T) {
 	eng.IngestPath(t.Context(), "app", "rule", pathStr, true, base)
 
 	linkTarget := filepath.Join(outDir, "app", "rule")
-	found := false
-	for _, msg := range eng.NewsList {
-		if strings.Contains(msg, "Failed to create backlink") &&
-			strings.Contains(msg, pathStr) &&
-			strings.Contains(msg, linkTarget) {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatalf("expected WarningNews about backlink symlink failure; got %v", eng.NewsList)
-	}
+	requireNewsContaining(t, eng.NewsList, "Failed to create backlink", pathStr, linkTarget)
 }
