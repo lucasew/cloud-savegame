@@ -5,9 +5,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAppendUnique(t *testing.T) {
@@ -26,28 +28,18 @@ func TestAppendUnique(t *testing.T) {
 		"euro-truck-simulator-2",
 		"american-truck-simulator",
 	}
-	if !reflect.DeepEqual(list, want) {
-		t.Fatalf("appendUnique = %#v, want %#v", list, want)
-	}
+	assert.Equal(t, want, list)
 }
 
 func TestPathStatProblemMissing(t *testing.T) {
 	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "no-such-dir")
 	_, err := os.Stat(missing)
-	if err == nil {
-		t.Fatal("expected Stat error for missing path")
-	}
+	require.Error(t, err, "expected Stat error for missing path")
 	msg := pathStatProblem("Game install dir for flatout-2", missing, err)
-	if !strings.Contains(msg, "does not exist") {
-		t.Fatalf("missing path message = %q, want does not exist", msg)
-	}
-	if !strings.Contains(msg, missing) {
-		t.Fatalf("message should include path: %q", msg)
-	}
-	if !strings.Contains(msg, "flatout-2") {
-		t.Fatalf("message should include label: %q", msg)
-	}
+	assert.Contains(t, msg, "does not exist")
+	assert.Contains(t, msg, missing)
+	assert.Contains(t, msg, "flatout-2")
 }
 
 func TestPathStatProblemInaccessible(t *testing.T) {
@@ -57,45 +49,27 @@ func TestPathStatProblemInaccessible(t *testing.T) {
 	err := fs.ErrPermission
 	secretHome := filepath.Join(t.TempDir(), "secret-home")
 	msg := pathStatProblem("extra home", secretHome, err)
-	if strings.Contains(msg, "does not exist") {
-		t.Fatalf("inaccessible path must not look missing: %q", msg)
-	}
-	if !strings.Contains(msg, "inaccessible") {
-		t.Fatalf("message = %q, want inaccessible", msg)
-	}
-	if !strings.Contains(msg, secretHome) {
-		t.Fatalf("message should include path: %q", msg)
-	}
-	if !strings.Contains(msg, "permission denied") {
-		t.Fatalf("message should include underlying error: %q", msg)
-	}
+	assert.NotContains(t, msg, "does not exist", "inaccessible path must not look missing")
+	assert.Contains(t, msg, "inaccessible")
+	assert.Contains(t, msg, secretHome)
+	assert.Contains(t, msg, "permission denied")
 }
 
 func TestListSubdirNames(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	for _, name := range []string{"user-a", "user-b"} {
-		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.Mkdir(filepath.Join(root, name), 0o755))
 	}
 	// Files must not appear in the result.
-	if err := os.WriteFile(filepath.Join(root, "users.txt"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(root, "users.txt"), []byte("x"), 0o644))
 
 	names, err := listSubdirNames(root)
-	if err != nil {
-		t.Fatalf("listSubdirNames: %v", err)
-	}
+	require.NoError(t, err, "listSubdirNames")
+	require.Len(t, names, 2, "expected two user dirs")
 	want := map[string]bool{"user-a": true, "user-b": true}
-	if len(names) != len(want) {
-		t.Fatalf("names = %v, want two user dirs", names)
-	}
 	for _, n := range names {
-		if !want[n] {
-			t.Fatalf("unexpected name %q in %v", n, names)
-		}
+		assert.Contains(t, want, n)
 	}
 }
 
@@ -103,14 +77,12 @@ func TestListSubdirNamesError(t *testing.T) {
 	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "no-such-dir")
 	_, err := listSubdirNames(missing)
-	if err == nil {
-		t.Fatal("expected error for missing directory")
-	}
+	require.Error(t, err, "expected error for missing directory")
 	// Call site must surface this via pathStatProblem, not treat as empty list.
 	msg := pathStatProblem("Ubisoft savegames dir", missing, err)
-	if !strings.Contains(msg, "does not exist") && !strings.Contains(msg, "inaccessible") {
-		t.Fatalf("pathStatProblem for ReadDir err = %q", msg)
-	}
+	assert.True(t,
+		strings.Contains(msg, "does not exist") || strings.Contains(msg, "inaccessible"),
+		"pathStatProblem for ReadDir err = %q", msg)
 }
 
 func TestPathStatProblemProgramFilesParent(t *testing.T) {
@@ -118,19 +90,13 @@ func TestPathStatProblemProgramFilesParent(t *testing.T) {
 	// Program Files discovery uses the same helper when grandparent ReadDir fails.
 	missing := filepath.Join(t.TempDir(), "no-such-drive-root")
 	_, err := os.ReadDir(missing)
-	if err == nil {
-		t.Fatal("expected ReadDir error for missing path")
-	}
+	require.Error(t, err, "expected ReadDir error for missing path")
 	msg := pathStatProblem("Program Files parent dir", missing, err)
-	if !strings.Contains(msg, "does not exist") && !strings.Contains(msg, "inaccessible") {
-		t.Fatalf("pathStatProblem for Program Files parent = %q", msg)
-	}
-	if !strings.Contains(msg, missing) {
-		t.Fatalf("message should include path: %q", msg)
-	}
-	if !strings.Contains(msg, "Program Files parent dir") {
-		t.Fatalf("message should include label: %q", msg)
-	}
+	assert.True(t,
+		strings.Contains(msg, "does not exist") || strings.Contains(msg, "inaccessible"),
+		"pathStatProblem for Program Files parent = %q", msg)
+	assert.Contains(t, msg, missing)
+	assert.Contains(t, msg, "Program Files parent dir")
 }
 
 // TestPathStatProblemHomeDiscoveryProbes checks labels used when Stat fails
@@ -148,18 +114,10 @@ func TestPathStatProblemHomeDiscoveryProbes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		msg := pathStatProblem(tc.label, tc.path, err)
-		if strings.Contains(msg, "does not exist") {
-			t.Fatalf("%s: inaccessible must not look missing: %q", tc.label, msg)
-		}
-		if !strings.Contains(msg, "inaccessible") {
-			t.Fatalf("%s: message = %q, want inaccessible", tc.label, msg)
-		}
-		if !strings.Contains(msg, tc.path) {
-			t.Fatalf("%s: message should include path: %q", tc.label, msg)
-		}
-		if !strings.Contains(msg, tc.label) {
-			t.Fatalf("%s: message should include label: %q", tc.label, msg)
-		}
+		assert.NotContains(t, msg, "does not exist", "%s: inaccessible must not look missing", tc.label)
+		assert.Contains(t, msg, "inaccessible", tc.label)
+		assert.Contains(t, msg, tc.path, tc.label)
+		assert.Contains(t, msg, tc.label, tc.label)
 	}
 }
 
@@ -168,9 +126,7 @@ func TestPathStatProblemHomeDiscoveryProbes(t *testing.T) {
 func TestDocumentsProbeStatUnderUnreadableHome(t *testing.T) {
 	t.Parallel()
 	home := filepath.Join(t.TempDir(), "home")
-	if err := os.Mkdir(home, 0o000); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(home, 0o000))
 	t.Cleanup(func() { _ = os.Chmod(home, 0o755) })
 
 	docs := filepath.Join(home, "Documents")
@@ -182,13 +138,7 @@ func TestDocumentsProbeStatUnderUnreadableHome(t *testing.T) {
 		t.Skip("platform reports NotExist under mode-000 home; cannot exercise")
 	}
 	msg := pathStatProblem("documents dir", docs, err)
-	if strings.Contains(msg, "does not exist") {
-		t.Fatalf("must not look missing: %q", msg)
-	}
-	if !strings.Contains(msg, "inaccessible") {
-		t.Fatalf("message = %q, want inaccessible", msg)
-	}
-	if !strings.Contains(msg, docs) {
-		t.Fatalf("message should include path: %q", msg)
-	}
+	assert.NotContains(t, msg, "does not exist", "must not look missing")
+	assert.Contains(t, msg, "inaccessible")
+	assert.Contains(t, msg, docs)
 }

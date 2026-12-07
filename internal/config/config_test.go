@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/lucasew/cloud-savegame/internal/config"
 )
 
@@ -24,61 +27,32 @@ path=~/test/file.txt
 bool=true
 `
 	path := filepath.Join(tmpDir, "test.cfg")
-	err := os.WriteFile(path, []byte(content), 0644)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(content), 0644))
 
 	// Initialize Config
 	cfg := config.New()
-	err = cfg.Load(path)
-	if err != nil {
-		t.Fatalf("Failed to load config: %v", err)
-	}
+	require.NoError(t, cfg.Load(path), "Failed to load config")
 
 	// Test GetStr
-	if val := cfg.GetStr("test", "foo"); val != "bar" {
-		t.Errorf("GetStr: Expected 'bar', got '%s'", val)
-	}
-	if val := cfg.GetStr("test", "missing"); val != "" {
-		t.Errorf("GetStr: Expected empty string for missing key, got '%s'", val)
-	}
+	assert.Equal(t, "bar", cfg.GetStr("test", "foo"), "GetStr existing key")
+	assert.Empty(t, cfg.GetStr("test", "missing"), "GetStr missing key")
 
 	// Test GetList
 	list := cfg.GetList("test", "list")
-	if len(list) != 3 {
-		t.Errorf("GetList: Expected 3 items, got %d", len(list))
-	}
-	expectedList := []string{"a", "b", "c"}
-	for i, v := range list {
-		if v != expectedList[i] {
-			t.Errorf("GetList: Index %d expected '%s', got '%s'", i, expectedList[i], v)
-		}
-	}
+	assert.Equal(t, []string{"a", "b", "c"}, list)
 
 	// Test GetBool
-	if !cfg.GetBool("test", "bool") {
-		t.Error("GetBool: Expected true for existing key")
-	}
-	if cfg.GetBool("test", "nonexistent") {
-		t.Error("GetBool: Expected false for missing key")
-	}
+	assert.True(t, cfg.GetBool("test", "bool"), "GetBool existing key")
+	assert.False(t, cfg.GetBool("test", "nonexistent"), "GetBool missing key")
 
 	// Test GetPaths
 	paths := cfg.GetPaths("test", "path")
-	if len(paths) != 1 {
-		t.Fatalf("GetPaths: Expected 1 path, got %d", len(paths))
-	}
+	require.Len(t, paths, 1, "GetPaths")
 
 	// Check expansion: ~/test/file.txt should not start with ~
-	if strings.HasPrefix(paths[0], "~") {
-		t.Errorf("GetPaths: Path was not expanded: %s", paths[0])
-	}
-
+	assert.False(t, strings.HasPrefix(paths[0], "~"), "GetPaths path was not expanded: %s", paths[0])
 	// It should be absolute
-	if !filepath.IsAbs(paths[0]) {
-		t.Errorf("GetPaths: Path is not absolute: %s", paths[0])
-	}
+	assert.True(t, filepath.IsAbs(paths[0]), "GetPaths path is not absolute: %s", paths[0])
 }
 
 // TestGetPathsExpandsBareTilde covers demo.cfg's paths=~ form. Without bare
@@ -86,31 +60,19 @@ bool=true
 func TestGetPathsExpandsBareTilde(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "test.cfg")
-	if err := os.WriteFile(path, []byte("[search]\npaths=~\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte("[search]\npaths=~\n"), 0644))
 
 	cfg := config.New()
-	if err := cfg.Load(path); err != nil {
-		t.Fatalf("load: %v", err)
-	}
+	require.NoError(t, cfg.Load(path), "load")
 
 	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatalf("UserHomeDir: %v", err)
-	}
+	require.NoError(t, err, "UserHomeDir")
 	want, err := filepath.Abs(home)
-	if err != nil {
-		t.Fatalf("Abs(home): %v", err)
-	}
+	require.NoError(t, err, "Abs(home)")
 
 	paths := cfg.GetPaths("search", "paths")
-	if len(paths) != 1 {
-		t.Fatalf("GetPaths: expected 1 path, got %#v", paths)
-	}
-	if paths[0] != want {
-		t.Fatalf("GetPaths bare ~: got %q, want home %q", paths[0], want)
-	}
+	require.Len(t, paths, 1, "GetPaths")
+	assert.Equal(t, want, paths[0], "GetPaths bare ~")
 }
 
 // TestGetPathsSkipsWhenAbsFails covers the rare case where filepath.Abs cannot
@@ -119,36 +81,22 @@ func TestGetPathsExpandsBareTilde(t *testing.T) {
 func TestGetPathsSkipsWhenAbsFails(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "test.cfg")
-	if err := os.WriteFile(path, []byte("[test]\npath=relative/entry\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte("[test]\npath=relative/entry\n"), 0644))
 
 	cfg := config.New()
-	if err := cfg.Load(path); err != nil {
-		t.Fatalf("load: %v", err)
-	}
+	require.NoError(t, cfg.Load(path), "load")
 
 	// Work inside a directory we remove so relative Abs fails.
 	work := filepath.Join(tmpDir, "work")
-	if err := os.Mkdir(work, 0755); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(work, 0755))
 	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(work); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(work))
 	t.Cleanup(func() {
 		_ = os.Chdir(cwd)
 	})
-	if err := os.Remove(work); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(work))
 
 	paths := cfg.GetPaths("test", "path")
-	if len(paths) != 0 {
-		t.Fatalf("GetPaths: expected empty result when Abs fails, got %#v", paths)
-	}
+	assert.Empty(t, paths, "GetPaths expected empty result when Abs fails")
 }

@@ -7,6 +7,9 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/lucasew/cloud-savegame/internal/config"
 	"github.com/lucasew/cloud-savegame/internal/rules"
 )
@@ -15,54 +18,33 @@ func TestParseRules(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	ruleContent := "save /path/to/save\nignore_me /should/not/be/seen"
-	err := os.WriteFile(filepath.Join(tmpDir, "game.txt"), []byte(ruleContent), 0644)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "game.txt"), []byte(ruleContent), 0644))
 
 	configFile := filepath.Join(tmpDir, "config.ini")
 	configContent := "[game]\nignore_ignore_me=1" // Ignore the rule named "ignore_me"
-	if err := os.WriteFile(configFile, []byte(configContent), 0644); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(configFile, []byte(configContent), 0644))
 
 	cfg := config.New()
-	if err := cfg.Load(configFile); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, cfg.Load(configFile))
 
 	loader := rules.NewLoader(cfg, []fs.FS{os.DirFS(tmpDir)})
 
 	apps, err := loader.GetApps()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := apps["game"]; !ok {
-		t.Error("Expected app 'game' to be found")
-	}
+	require.NoError(t, err)
+	assert.Contains(t, apps, "game", "expected app 'game' to be found")
 
 	r, err := loader.ParseRules("game", apps["game"])
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 
-	if len(r) != 1 {
-		t.Errorf("Expected 1 rule, got %d", len(r))
-	}
-	if r[0].Name != "save" {
-		t.Errorf("Expected rule name 'save', got '%s'", r[0].Name)
-	}
+	require.Len(t, r, 1)
+	assert.Equal(t, "save", r[0].Name)
 }
 
 func TestGetAppsWalkError(t *testing.T) {
 	loader := rules.NewLoader(config.New(), []fs.FS{failFS{}})
 	apps, err := loader.GetApps()
-	if err == nil {
-		t.Fatal("expected walk error from failing FS")
-	}
-	if len(apps) != 0 {
-		t.Errorf("expected no apps, got %d", len(apps))
-	}
+	require.Error(t, err, "expected walk error from failing FS")
+	assert.Empty(t, apps)
 }
 
 func TestGetAppsLaterSourceOverrides(t *testing.T) {
@@ -74,16 +56,11 @@ func TestGetAppsLaterSourceOverrides(t *testing.T) {
 	}
 	loader := rules.NewLoader(config.New(), []fs.FS{first, second})
 	apps, err := loader.GetApps()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	r, err := loader.ParseRules("game", apps["game"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(r) != 1 || r[0].Path != "$home/from-second" {
-		t.Fatalf("expected second source to win, got %#v", r)
-	}
+	require.NoError(t, err)
+	require.Len(t, r, 1)
+	assert.Equal(t, "$home/from-second", r[0].Path, "expected second source to win")
 }
 
 func TestParseRulesSkipsMalformedAndKeepsUnsupportedVars(t *testing.T) {
@@ -98,43 +75,29 @@ func TestParseRulesSkipsMalformedAndKeepsUnsupportedVars(t *testing.T) {
 	}
 	loader := rules.NewLoader(config.New(), []fs.FS{fsys})
 	apps, err := loader.GetApps()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	r, err := loader.ParseRules("game", apps["game"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(r) != 2 {
-		t.Fatalf("expected 2 rules (ok + unsupported-var), got %d: %#v", len(r), r)
-	}
-	if r[0].Name != "ok" || r[0].Path != "$home/save" {
-		t.Errorf("first rule: %#v", r[0])
-	}
-	if r[1].Name != "mods" || r[1].Path != "$steamapps/common/Game/Mods" {
-		t.Errorf("second rule should retain unsupported var path: %#v", r[1])
-	}
+	require.NoError(t, err)
+	require.Len(t, r, 2, "expected 2 rules (ok + unsupported-var)")
+	assert.Equal(t, "ok", r[0].Name)
+	assert.Equal(t, "$home/save", r[0].Path)
+	assert.Equal(t, "mods", r[1].Name, "second rule should retain unsupported var path")
+	assert.Equal(t, "$steamapps/common/Game/Mods", r[1].Path)
 }
 
 func TestGetAppsSkipsUnsafeAppNames(t *testing.T) {
 	// Basename "...txt" → app ".." which filepath.Join would treat as parent.
 	// Basename ".txt" → empty app name.
 	fsys := fstest.MapFS{
-		"...txt":     &fstest.MapFile{Data: []byte("saves $home/x\n")},
-		".txt":       &fstest.MapFile{Data: []byte("saves $home/x\n")},
+		"...txt":        &fstest.MapFile{Data: []byte("saves $home/x\n")},
+		".txt":          &fstest.MapFile{Data: []byte("saves $home/x\n")},
 		"safe-game.txt": &fstest.MapFile{Data: []byte("saves $home/x\n")},
 	}
 	loader := rules.NewLoader(config.New(), []fs.FS{fsys})
 	apps, err := loader.GetApps()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(apps) != 1 {
-		t.Fatalf("expected only safe-game, got %#v", apps)
-	}
-	if _, ok := apps["safe-game"]; !ok {
-		t.Fatalf("expected safe-game, got %#v", apps)
-	}
+	require.NoError(t, err)
+	require.Len(t, apps, 1, "expected only safe-game")
+	assert.Contains(t, apps, "safe-game")
 }
 
 func TestParseRulesSkipsUnsafeRuleNames(t *testing.T) {
@@ -149,16 +112,12 @@ func TestParseRulesSkipsUnsafeRuleNames(t *testing.T) {
 	}
 	loader := rules.NewLoader(config.New(), []fs.FS{fsys})
 	apps, err := loader.GetApps()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	r, err := loader.ParseRules("game", apps["game"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(r) != 1 || r[0].Name != "saves" || r[0].Path != "$home/good" {
-		t.Fatalf("expected only safe rule, got %#v", r)
-	}
+	require.NoError(t, err)
+	require.Len(t, r, 1, "expected only safe rule")
+	assert.Equal(t, "saves", r[0].Name)
+	assert.Equal(t, "$home/good", r[0].Path)
 }
 
 // failFS fails every Open, so fs.WalkDir cannot start.
