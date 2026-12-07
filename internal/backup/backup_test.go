@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -480,4 +481,56 @@ func TestIngestPathBacklinkSurfacesSymlinkErrors(t *testing.T) {
 
 	linkTarget := filepath.Join(outDir, "app", "rule")
 	requireNewsContaining(t, eng.NewsList, "Failed to create backlink", pathStr, linkTarget)
+}
+
+// TestIngestPathBacklinkRepairsStaleSymlinkWithTrailingSlash reproduces the
+// repo-moved edge case: an origin symlink points to the old output location and
+// the rule path has a trailing slash. Lstat on "link/" follows the (now broken)
+// link, so the stale symlink must still be detected, removed, and repointed.
+func TestIngestPathBacklinkRepairsStaleSymlinkWithTrailingSlash(t *testing.T) {
+	outDir := t.TempDir()
+	base := t.TempDir()
+
+	linkTarget := filepath.Join(outDir, "app", "rule")
+	require.NoError(t, os.MkdirAll(linkTarget, 0o755))
+
+	parent := filepath.Join(base, "origin")
+	require.NoError(t, os.Mkdir(parent, 0o755))
+	// Broken symlink left behind by a previous run whose output repo moved.
+	pathStr := filepath.Join(parent, "profiles") + string(os.PathSeparator)
+	require.NoError(t, os.Symlink(filepath.Join(base, "old-repo", "saves"), filepath.Join(parent, "profiles")))
+
+	eng := backup.NewEngine(config.New(), nil, nil, outDir)
+	eng.Backlink = true
+	eng.IngestPath(t.Context(), "app", "rule", pathStr, true, base)
+
+	got, err := os.Readlink(filepath.Join(parent, "profiles"))
+	require.NoError(t, err, "expected a repaired symlink")
+	assert.Equal(t, linkTarget, got, "stale symlink still points to the old location")
+	assertNoNewsContaining(t, eng.NewsList, "file exists")
+}
+
+// TestBackupItemFallsBackOnCrossDevice verifies that a save directory on
+// another filesystem (EXDEV from rename) is copied before the original is
+// removed. The rename hook is injected on the Engine, not a package global.
+func TestBackupItemFallsBackOnCrossDevice(t *testing.T) {
+	outDir := t.TempDir()
+	src := filepath.Join(t.TempDir(), "saves")
+	require.NoError(t, os.MkdirAll(filepath.Join(src, "nested"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "nested", "a.sav"), []byte("payload"), 0o644))
+
+	eng := backup.NewEngine(config.New(), nil, nil, outDir)
+	eng.Rename = func(oldpath, newpath string) error {
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: syscall.EXDEV}
+	}
+	eng.BackupItem(src, outDir)
+
+	assert.NoFileExists(t, src, "source should be removed after cross-device move")
+	entries, err := os.ReadDir(filepath.Join(outDir, "__backup__"))
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "expected one backup entry")
+	got, err := os.ReadFile(filepath.Join(outDir, "__backup__", entries[0].Name(), "nested", "a.sav"))
+	require.NoError(t, err, "copied file missing")
+	assert.Equal(t, "payload", string(got))
+	assertNoNewsContaining(t, eng.NewsList, "Failed to move")
 }
