@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"errors"
@@ -30,6 +31,9 @@ type Engine struct {
 	MaxDepth     int
 	Hostname     string
 	NewsList     []string
+	// Rename moves an item into the backup directory. Nil means os.Rename;
+	// tests inject a failing implementation to exercise the cross-device path.
+	Rename func(oldpath, newpath string) error
 }
 
 // NewEngine creates a new Engine instance.
@@ -106,7 +110,7 @@ func (e *Engine) BackupItem(item, outputDir string) {
 	name := filepath.Base(item)
 	backupTarget := filepath.Join(backupDir, fmt.Sprintf("%s.%d", name, time.Now().Unix()))
 
-	if err := os.Rename(item, backupTarget); err != nil {
+	if err := e.moveItem(item, backupTarget); err != nil {
 		// Previously only slog.Error: a failed move left the original in place
 		// with no NewsList entry, while backlink would still try to symlink.
 		slog.Error("failed to move item to backup", "item", item, "target", backupTarget, "error", err)
@@ -233,6 +237,62 @@ func closeLogged(c io.Closer, label string) {
 	}
 }
 
+// moveItem moves src to dst, falling back to copy-then-delete when the
+// filesystem returns EXDEV (src and dst live on different mounts).
+// os.Rename cannot cross devices, and backlinking must preserve originals even
+// when the save directory is on another disk than the output repo.
+func (e *Engine) moveItem(src, dst string) error {
+	rename := e.Rename
+	if rename == nil {
+		rename = os.Rename
+	}
+	if err := rename(src, dst); err != nil {
+		if !errors.Is(err, syscall.EXDEV) {
+			return err
+		}
+		if err := copyPath(src, dst); err != nil {
+			return err
+		}
+		return os.RemoveAll(src)
+	}
+	return nil
+}
+
+// copyPath recursively copies src to dst without following symlinks.
+// It is the copy half of moveItem's cross-device fallback.
+func copyPath(src, dst string) error {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(src)
+		if err != nil {
+			return err
+		}
+		return os.Symlink(target, dst)
+	}
+	if info.IsDir() {
+		if err := os.MkdirAll(dst, info.Mode().Perm()); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(src)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if err := copyPath(filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name())); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+		return err
+	}
+	return copyFile(src, dst)
+}
+
 func copyFile(src, dst string) error {
 	s, err := os.Open(src)
 	if err != nil {
@@ -288,6 +348,12 @@ func (e *Engine) IngestPath(ctx context.Context, app, ruleName, pathStr string, 
 			return
 		}
 	}
+
+	// Strip trailing separators before touching the filesystem. With a trailing
+	// slash, Lstat/Stat/rename dereference symlinks: a stale backlink (e.g. the
+	// repo moved) would look missing, so it never gets removed, and the new
+	// symlink fails with "file exists". Rename could even move the link target.
+	pathStr = filepath.Clean(pathStr)
 
 	if e.IsPathIgnored(pathStr) {
 		return
